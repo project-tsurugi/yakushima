@@ -79,10 +79,10 @@ private:
     char* p_;
 };
 
-constexpr std::size_t ary_size = interior_node::child_length * key_slice_length * 1.4;
+static const std::size_t default_ary_size = interior_node::child_length * key_slice_length * 1.4;
 
 static pointer value_inlined(std::size_t i) {
-    static std::string pointers(ary_size + 8, 'x'); // prepare many different pointer; +8 for display()
+    static std::string pointers(default_ary_size + 8, 'x'); // prepare many different pointer; +8 for display()
     return pointer{&pointers[i]};
 }
 
@@ -90,53 +90,68 @@ static bool eq_inlined(char* p, const pointer& v) {
     return pointer(p) == v;
 }
 
-static std::string make_default_key(std::size_t i) {
-    if (i <= INT8_MAX) {
-        return std::string(1, i);
-    } else {
-        return std::string(i / INT8_MAX, INT8_MAX) + std::string(1, i % INT8_MAX);
-    }
-}
+struct key_info {
+    virtual std::size_t size() const { return default_ary_size; };
+    virtual std::string make_key(std::size_t i) const = 0;
+};
 
-static std::string make_l1_key(std::size_t i) {
-    char buf[17];
-    snprintf(buf, 17, "k%015lu", i);
-    return {buf, 16};
-}
+struct key_many_iterator : key_info {
+    std::string make_key(std::size_t i) const override {
+        if (i <= INT8_MAX) {
+            return std::string(1, i);
+        } else {
+            return std::string(i / INT8_MAX, INT8_MAX) + std::string(1, i % INT8_MAX);
+        }
+    }
+};
+
+struct key_l1 : key_info {
+    std::string make_key(std::size_t i) const override {
+        char buf[17];
+        snprintf(buf, 17, "k%015lu", i);
+        return {buf, 16};
+    }
+};
 
 // for compare "12345678" vs "12345678suf" (just vs suffix)
-static std::string make_l01_just_and_suf_key(std::size_t i) {
-    char buf[12];
-    if (i >= 1000000) { std::abort(); }
-    snprintf(buf, 12, "k%07zu%s", i / 2, (i % 2) ? "suf" : "");
-    return {buf};
-}
+struct key_l01_just_and_suf : key_info {
+    std::string make_key(std::size_t i) const override {
+        char buf[12];
+        if (i >= 2000000) { std::abort(); } // make GCC happy
+        snprintf(buf, 12, "k%07zu%s", i / 2, (i % 2) ? "suf" : "");
+        return {buf};
+    }
+};
 
 // for compare "12345678aaa" vs "12345678suf"
-static std::string make_l1_suf_key(std::size_t i) {
-    char buf[12];
-    if (i >= 1000000) { std::abort(); }
-    snprintf(buf, 12, "k%07zu%s", i / 2, (i % 2) ? "suf" : "aaa");
-    return {buf};
-}
+struct key_l1_suf : key_info {
+    std::string make_key(std::size_t i) const override {
+        char buf[12];
+        if (i >= 2000000) { std::abort(); } // make GCC happy
+        snprintf(buf, 12, "k%07zu%s", i / 2, (i % 2) ? "suf" : "aaa");
+        return {buf};
+    }
+};
 
 // for compare "12345678" vs "12345678aaa" vs "12345678bbb" (just vs child)
-static std::string make_l01_just_child_key(std::size_t i) {
-    static const char* suf[] = {"", "aaa", "bbb"};
-    char buf[12];
-    if (i >= 1000000) { std::abort(); }
-    snprintf(buf, 12, "k%07zu%s", i / 3, suf[i % 3]);
-    return {buf};
-}
+struct key_l01_just_child : key_info {
+    std::string make_key(std::size_t i) const override {
+        static const char* suf[] = {"", "aaa", "bbb"};
+        char buf[12];
+        if (i >= 3000000) { std::abort(); } // make GCC happy
+        snprintf(buf, 12, "k%07zu%s", i / 3, suf[i % 3]);
+        return {buf};
+    }
+};
 
 enum class shuffle { off = false, on = true };
 enum class sort_order { forward = false, reverse = true };
 
 template<class valtype, valtype(*value)(std::size_t), bool(*eq)(char*, const valtype&),
-         sort_order so, shuffle do_shuffle = shuffle::off, std::size_t repeats = 1U, class MakeKey>
-void many_interior_comm(MakeKey make_key) {
-    static_assrt(std::is_invocable_r_v<std::string, MakeKey, std::size_t>);
+         sort_order so, shuffle do_shuffle = shuffle::off, std::size_t repeats = 1U>
+void many_interior_comm(const key_info& key) {
     constexpr bool right_to_left = so == sort_order::reverse;
+    std::size_t ary_size = key.size();
     std::size_t th_nm{std::min<std::size_t>(ary_size, std::thread::hardware_concurrency())};
     LOG(INFO) << "process " << ary_size << " nodes by " << th_nm << " threads";
 
@@ -144,7 +159,10 @@ void many_interior_comm(MakeKey make_key) {
         create_storage(test_storage_name);
 
         struct S {
-            static void work(std::size_t th_id, std::size_t max_thread) {
+            const key_info& key_;
+            S(const key_info& key) : key_(key) {};
+            void work(std::size_t th_id, std::size_t max_thread) {
+                auto ary_size = key_.size();
                 std::vector<std::pair<std::string, valtype>> kv;
                 kv.reserve(ary_size / max_thread);
                 // data generation
@@ -153,7 +171,7 @@ void many_interior_comm(MakeKey make_key) {
                                    ? (ary_size / max_thread) * (th_id + 1)
                                    : ary_size;
                 for (std::size_t i = kmin; i < kmax; ++i) {
-                    kv.emplace_back(make_key(i), value(i));
+                    kv.emplace_back(key_.make_key(i), value(i));
                 }
 
                 std::random_device seed_gen;
@@ -209,7 +227,8 @@ void many_interior_comm(MakeKey make_key) {
                     }
                     if (check_ctr != kv.size()) {
                         // to show glog thread id
-                        LOG(INFO) << "[ " << ss_chkv.str() << "] kv:[" << str_for_print(make_key(kmin)) << ":" << str_for_print(make_key(kmax)) << "]";
+                        LOG(INFO) << "[ " << ss_chkv.str() << "] kv:[" << str_for_print(key_.make_key(kmin))
+                                  << ":" << str_for_print(key_.make_key(kmax)) << "]";
                         ASSERT_EQ(check_ctr, kv.size());
                     }
                     // check success for own puts. check duplicate about key.
@@ -264,8 +283,9 @@ void many_interior_comm(MakeKey make_key) {
 
         std::vector<std::thread> thv;
         thv.reserve(th_nm);
+        S s(key);
         for (std::size_t i = 0; i < th_nm; ++i) {
-            thv.emplace_back(S::work, i, th_nm);
+            thv.emplace_back(&S::work, &s, i, th_nm);
         }
         for (auto&& th : thv) { th.join(); }
         thv.clear();
@@ -288,67 +308,69 @@ TEST_F(multi_thread_put_delete_iscan_many_interior_test, DISABLED_many_interior)
      * concurrent put/delete/scan in the state between none to many split of
      * interior.
      */
-    many_interior_comm<std::string, value_varchar, eq_varchar, sort_order::forward>(make_default_key);
+    many_interior_comm<std::string, value_varchar, eq_varchar, sort_order::forward>(key_many_iterator{});
 }
 
 TEST_F(multi_thread_put_delete_iscan_many_interior_test, many_interior_inlined_value) { // NOLINT
     // inlined value version of many_interior
-    many_interior_comm<pointer, value_inlined, eq_inlined, sort_order::forward>(make_default_key);
-    many_interior_comm<pointer, value_inlined, eq_inlined, sort_order::reverse>(make_default_key);
+    many_interior_comm<pointer, value_inlined, eq_inlined, sort_order::forward>(key_many_iterator{});
+    many_interior_comm<pointer, value_inlined, eq_inlined, sort_order::reverse>(key_many_iterator{});
 }
 
 TEST_F(multi_thread_put_delete_iscan_many_interior_test, many_interior_inlined_shuffle) {
-    many_interior_comm<pointer, value_inlined, eq_inlined, sort_order::forward, shuffle::on>(make_default_key);
-    many_interior_comm<pointer, value_inlined, eq_inlined, sort_order::reverse, shuffle::on>(make_default_key);
+    many_interior_comm<pointer, value_inlined, eq_inlined, sort_order::forward, shuffle::on>(key_many_iterator{});
+    many_interior_comm<pointer, value_inlined, eq_inlined, sort_order::reverse, shuffle::on>(key_many_iterator{});
 }
 
 TEST_F(multi_thread_put_delete_iscan_many_interior_test, many_interior_inlined_l1key_shuffle) {
-    many_interior_comm<pointer, value_inlined, eq_inlined, sort_order::forward, shuffle::on>(make_l1_key);
-    many_interior_comm<pointer, value_inlined, eq_inlined, sort_order::reverse, shuffle::on>(make_l1_key);
+    many_interior_comm<pointer, value_inlined, eq_inlined, sort_order::forward, shuffle::on>(key_l1{});
+    many_interior_comm<pointer, value_inlined, eq_inlined, sort_order::reverse, shuffle::on>(key_l1{});
 }
 
 TEST_F(multi_thread_put_delete_iscan_many_interior_test, many_interior_inlined_l01_just_and_suf_key_shuffle) {
-    many_interior_comm<pointer, value_inlined, eq_inlined, sort_order::forward, shuffle::on>(make_l01_just_and_suf_key);
-    many_interior_comm<pointer, value_inlined, eq_inlined, sort_order::reverse, shuffle::on>(make_l01_just_and_suf_key);
+    many_interior_comm<pointer, value_inlined, eq_inlined, sort_order::forward, shuffle::on>(key_l1_suf{});
+    many_interior_comm<pointer, value_inlined, eq_inlined, sort_order::reverse, shuffle::on>(key_l1_suf{});
 }
 
 TEST_F(multi_thread_put_delete_iscan_many_interior_test, many_interior_inlined_l1sufkey_shuffle) {
-    many_interior_comm<pointer, value_inlined, eq_inlined, sort_order::forward, shuffle::on>(make_l1_suf_key);
-    many_interior_comm<pointer, value_inlined, eq_inlined, sort_order::reverse, shuffle::on>(make_l1_suf_key);
+    many_interior_comm<pointer, value_inlined, eq_inlined, sort_order::forward, shuffle::on>(key_l1_suf{});
+    many_interior_comm<pointer, value_inlined, eq_inlined, sort_order::reverse, shuffle::on>(key_l1_suf{});
 }
 
 TEST_F(multi_thread_put_delete_iscan_many_interior_test, many_interior_inlined_l01_just_child_key_shuffle) {
-    many_interior_comm<pointer, value_inlined, eq_inlined, sort_order::forward, shuffle::on>(make_l01_just_child_key);
-    many_interior_comm<pointer, value_inlined, eq_inlined, sort_order::reverse, shuffle::on>(make_l01_just_child_key);
+    many_interior_comm<pointer, value_inlined, eq_inlined, sort_order::forward, shuffle::on>(key_l01_just_child{});
+    many_interior_comm<pointer, value_inlined, eq_inlined, sort_order::reverse, shuffle::on>(key_l01_just_child{});
 }
 
+struct key_random : key_info {
+    std::size_t size_;
+    std::vector<std::string> keys_;
+    std::size_t size() const override { return size_; }
+    std::string make_key(std::size_t i) const override { return keys_.at(i); }
+    key_random(std::size_t count, std::string_view digits, int min_key_len, int max_key_len) : size_(count) {
+        std::random_device seed_gen;
+        std::mt19937 engine(seed_gen());
+        std::uniform_int_distribution<int> len_dist(min_key_len, max_key_len);
+        std::uniform_int_distribution<int> char_dist(0, digits.size() - 1);
 
-std::vector<std::string> make_random_keys(std::size_t count, char* digits, int min_key_len, int max_key_len) {
-    std::random_device seed_gen;
-    std::mt19937 engine(seed_gen());
-    std::uniform_int_distribution<int> len_dist(min_key_len, max_key_len);
-    std::uniform_int_distribution<int> char_dist(0, strlen(digits) - 1);
-
-    std::unordered_set<std::string> keys{};
-    keys.reserve(count);
-    while (keys.size() < count) {
-        int key_len = len_dist(engine);
-        std::string k{};
-        k.reserve(key_len);
-        for (int i = 0; i < key_len; i++) { k.push_back(digits[char_dist(engine)]); }
-        keys.insert(k);
+        std::unordered_set<std::string> keys{};
+        keys.reserve(count);
+        while (keys.size() < count) {
+            int key_len = len_dist(engine);
+            std::string k{};
+            k.reserve(key_len);
+            for (int i = 0; i < key_len; i++) { k.push_back(digits[char_dist(engine)]); }
+            keys.insert(k);
+        }
+        std::vector<std::string> ret{keys.begin(), keys.end()};
+        std::sort(ret.begin(), ret.end());
+        keys_ = std::move(ret);
     }
-    std::vector<std::string> ret{keys.begin(), keys.end()};
-    std::sort(ret.begin(), ret.end());
-    return ret;
-}
+};
 
 TEST_F(multi_thread_put_delete_iscan_many_interior_test, many_interior_inlined_rand_l012_key_shuffle) {
-    auto keys = make_random_keys(500U, "0123456789", 7, 20);
-
-    auto make_key = [&keys](std::size_t k) { return keys[k]; };
-    many_interior_comm<pointer, value_inlined, eq_inlined, sort_order::forward, shuffle::on>(make_key);
-    many_interior_comm<pointer, value_inlined, eq_inlined, sort_order::reverse, shuffle::on>(make_key);
+    many_interior_comm<pointer, value_inlined, eq_inlined, sort_order::forward, shuffle::on>(key_random{500U, "0123456789", 7, 20});
+    many_interior_comm<pointer, value_inlined, eq_inlined, sort_order::reverse, shuffle::on>(key_random{500U, "0123456789", 7, 20});
 }
 
 } // namespace yakushima::testing
