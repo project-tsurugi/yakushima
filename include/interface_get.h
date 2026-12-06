@@ -71,9 +71,7 @@ retry_find_border:
     node_version64_body v_at_fb = std::get<tuple_v_index>(node_and_v);
 retry_fetch_lv:
     node_version64_body v_at_fetch_lv{};
-    std::size_t lv_pos{0};
-    link_or_value* lv_ptr = target_border->get_lv_of(
-            key_slice, key_slice_length, v_at_fetch_lv, lv_pos);
+    auto [lv_ptr, lv] = target_border->get_lv_of2(key_slice, key_slice_length, v_at_fetch_lv);
 
     /**
      * check whether it should get from this node.
@@ -94,10 +92,10 @@ retry_fetch_lv:
         return status::WARN_NOT_EXIST;
     }
 
-    if (lv_ptr->get_lv_typetag() != link_or_value::tag::Child) {
+    if (lv.get_lv_typetag() != link_or_value::tag::Child) {
         value* vp{};
-        if (lv_ptr->get_lv_typetag() == link_or_value::tag::SuffixValue) {
-            lv_suffix* suf = lv_ptr->get_suffix();
+        if (lv.get_lv_typetag() == link_or_value::tag::SuffixValue) {
+            lv_suffix* suf = lv.get_suffix();
             if (traverse_key_view.substr(sizeof(key_slice_type)) != suf->get_suffix_sv()) {
                 if (checked_version != nullptr) {
                     checked_version->first = v_at_fetch_lv;
@@ -107,7 +105,7 @@ retry_fetch_lv:
             }
             vp = suf->get_value();
         } else {
-            vp = lv_ptr->get_value();
+            vp = lv.get_value();
         }
         auto* v_body = static_cast<ValueType*>(value::get_body(vp));
         node_version64_body final_check = target_border->get_stable_version();
@@ -123,7 +121,7 @@ retry_fetch_lv:
         return status::OK;
     }
 
-    root = lv_ptr->get_next_layer();
+    root = lv.get_next_layer();
     node_version64_body final_check = target_border->get_stable_version();
     if (final_check.get_vsplit() != v_at_fb.get_vsplit() ||
         (final_check.get_deleted() && !final_check.get_root())) {

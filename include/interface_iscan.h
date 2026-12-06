@@ -265,10 +265,8 @@ next_layer:
 
 retry_fetch_lv:
     node_version64_body v_at_fetch_lv{};
-    std::size_t lv_pos{0}; // index, not rank
-    link_or_value* lv_ptr = target_border->get_lv_of(
-            key_tup.get_key_slice(), key_tup.get_key_length(), v_at_fetch_lv, lv_pos);
-    link_or_value lv = lv_ptr ? loadAcquireNS(*lv_ptr) : link_or_value{};
+    auto [lv_ptr, lv] = target_border->get_lv_of2(
+            key_tup.get_key_slice(), key_tup.get_key_length(), v_at_fetch_lv);
 
     // check
     if ((v_at_fetch_lv.get_vsplit() != v_at_fb.get_vsplit()) ||

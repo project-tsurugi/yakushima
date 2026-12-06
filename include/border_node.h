@@ -417,6 +417,57 @@ public:
         return ret_lv;
     }
 
+    /// @brief another return type version of get_lv_of()
+    [[nodiscard]] std::pair<link_or_value*, link_or_value> get_lv_of2(
+            const key_slice_type key_slice, const key_length_type key_length,
+            node_version64_body& stable_v) {
+        node_version64_body v = get_stable_version();
+        for (;;) {
+            /**
+             * It loads cnk atomically by get_cnk func.
+             */
+            permutation perm{permutation_.get_body()};
+            std::size_t cnk = perm.get_cnk();
+            link_or_value* ret_lv{nullptr};
+            link_or_value ret_lvb{};
+            for (std::size_t i = 0; i < cnk; ++i) {
+                bool suc{false};
+                std::size_t index = perm.get_index_of_rank(i);
+                key_slice_type target_key_slice = get_key_slice_at(index);
+                key_length_type target_key_len = get_key_length_at(index);
+                if (key_length == 0 && target_key_len == 0) {
+                    suc = true;
+                } else {
+                    auto ret = memcmp(&key_slice, &target_key_slice,
+                                      sizeof(key_slice_type));
+                    if (ret == 0) {
+                        if ((key_length > sizeof(key_slice_type) &&
+                             target_key_len > sizeof(key_slice_type)) ||
+                            key_length == target_key_len) {
+                            suc = true;
+                        } else if (key_length < target_key_len) {
+                            break;
+                        }
+                    } else if (ret < 0) {
+                        break;
+                    }
+                }
+
+                if (suc) {
+                    ret_lv = get_lv_at(index); // not nullptr
+                    ret_lvb = loadAcquireNS(*ret_lv);
+                    break;
+                }
+            }
+            node_version64_body v_check = get_stable_version();
+            if (v == v_check) {
+                stable_v = v;
+                return {ret_lv, ret_lvb};
+            }
+            v = v_check;
+        }
+    }
+
     border_node* get_next() { return loadAcquireN(next_); }
 
     permutation& get_permutation() { return permutation_; }
